@@ -1,6 +1,3 @@
-# this file is *not* meant to cover or endorse the use of GitHub Actions, but rather to
-# help test this project
-
 name: Test
 
 on:
@@ -8,51 +5,76 @@ on:
     branches: ["main"]
   push:
     branches: ["main"]
+  workflow_dispatch:
 
-env:
-  create_venv: "python -m venv $RUNNER_WORKSPACE/venv"
-  activate_venv: "source $RUNNER_WORKSPACE/venv/bin/activate"
-  setup_cuda: "export CUDA_BIN_PATH=/usr/local/cuda-12.1/;export PATH=/usr/local/cuda-12.1/bin/:${PATH};export LD_LIBRARY_PATH=/usr/local/cuda-12.1/lib64/:${LD_LIBRARY_PATH}"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  linters:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Ruff check
+        run: uvx ruff check src tests
+      - name: Ruff format
+        run: uvx ruff format --check src tests examples docs
+      - name: Annotate locations with typos
+        if: always()
+        uses: codespell-project/codespell-problem-matcher@v1
+      - name: Codespell
+        if: always()
+        uses: codespell-project/actions-codespell@v2
+
+  type-check:
+    runs-on: ubuntu-latest
+    # Informative until the remaining diagnostics are fixed.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --extra toolkit --group test --group dev
+      - name: ty check
+        run: uv run --no-sync ty check --output-format github
+
   test:
     strategy:
+      fail-fast: false
       matrix:
-        python: ['3.10' , '3.12']
-        platform: ["gpu"]
-    runs-on: ${{ matrix.platform }}
+        python: ["3.12", "3.14"]
+    runs-on: gpu
     steps:
-      - uses: actions/checkout@v4
-      - name: Set up Python ${{ matrix.python }}
-        uses: actions/setup-python@v4
+      - uses: actions/checkout@v6
+        with:
+          # the version is derived from the tags
+          fetch-depth: 0
+          filter: blob:none
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
-          cache: 'pip'
       - name: Install dependencies
-        run: |
-          ${{ env.create_venv }}
-          ${{ env.setup_cuda }}
-          ${{ env.activate_venv }}
-          python -m pip install --upgrade pip
-          pip install cufinufft cupy-cuda12x finufft ipywidgets
-          pip install -e .[test,toolkit]
+        run: uv sync --extra toolkit --group test
       - name: Test
-        run: |
-          ${{ env.setup_cuda }}
-          ${{ env.activate_env }}
-          pytest tests --cov --cov-branch --cov-report=term
+        run: uv run --no-sync pytest tests --cov --cov-branch --cov-report=term
 
   test-examples:
-    runs-on: "gpu"
-    strategy:
-      matrix:
-        python: ["3.10"]
+    runs-on: gpu
     steps:
-      - uses: actions/checkout@v4
-      - name: Set up Python ${{ matrix.python }}
-        uses: actions/setup-python@v4
+      - uses: actions/checkout@v6
         with:
-          python-version: ${{ matrix.python }}
-          cache: 'pip'
+          fetch-depth: 0
+          filter: blob:none
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
       - name: Restore cached brainweb-dl directory
         uses: actions/cache/restore@v4
         id: cache-restore
@@ -60,50 +82,12 @@ jobs:
           path: ~/.cache/brainweb
           key: ${{ runner.os }}-Brainweb
       - name: Install dependencies
-        run: |
-          ${{ env.create_venv }}
-          ${{ env.setup_cuda }}
-          ${{ env.activate_venv }}
-          python -m pip install --upgrade pip
-          pip install cufinufft cupy-cuda12x finufft ipywidgets
-          pip install -e .[test,toolkit]
-      - name: Test
-        run: |
-          ${{ env.setup_cuda }}
-          ${{ env.activate_venv }}
-          pytest examples/
+        run: uv sync --extra toolkit --group test --group doc
+      - name: Run examples
+        run: uv run --no-sync pytest examples
       - name: Cache brainweb-dl directory
         uses: actions/cache/save@v4
         if: ${{ steps.cache-restore.outputs.cache-hit != 'true' }}
         with:
           path: ~/.cache/brainweb
           key: ${{ runner.os }}-Brainweb
-
-  linters:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up Python ${{ matrix.python }}
-        uses: actions/setup-python@v4
-        with:
-          python-version: ${{ matrix.python }}
-          cache: 'pip'
-      - name: Install dependencies
-        run: |
-          ${{ env.create_venv }}
-          ${{ env.setup_cuda }}
-          ${{ env.activate_venv }}
-          python -m pip install --upgrade pip
-          pip install -e .[toolkit]
-          pip install ruff
-      - name: Linters
-        run: |
-          ${{ env.activate_venv }}
-          ruff check src
-          ruff format --check src
-      - name: Annotate locations with typos
-        if: always()
-        uses: codespell-project/codespell-problem-matcher@v1
-      - name: Codespell
-        if: always()
-        uses: codespell-project/actions-codespell@v2

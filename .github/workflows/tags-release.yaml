@@ -5,10 +5,6 @@ on:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
-env:
-  create_venv: "python -m venv $RUNNER_WORKSPACE/venv"
-  activate_venv: "source $RUNNER_WORKSPACE/venv/bin/activate"
-  setup_cuda: "export CUDA_BIN_PATH=/usr/local/cuda-12.1/;export PATH=/usr/local/cuda-12.1/bin/:${PATH};export LD_LIBRARY_PATH=/usr/local/cuda-12.1/lib64/:${LD_LIBRARY_PATH}"
 jobs:
   build-n-publish:
     name: Build and publish to PyPI
@@ -23,25 +19,12 @@ jobs:
       run: |
         git fetch --prune --unshallow
         git fetch --depth=1 origin +refs/tags/*:refs/tags/*
-    - name: Set up Python 3.10
-      uses: actions/setup-python@v4
+    - uses: astral-sh/setup-uv@v7
       with:
-        python-version: "3.10"
-
-    - name: Install pypa/build
-      run: |
-
-        ${{ env.create_env }}
-        ${{ env.setup_cuda }}
-        ${{ env.activate_env }}
-        python -m pip install build
-        python -m pip install .
+        python-version: "3.12"
 
     - name: Build a binary wheel and a source tarball
-      run: |
-        ${{ env.setup_cuda }}
-        ${{ env.activate_env }}
-        python -m build --sdist --wheel --outdir dist/ .
+      run: uv build --out-dir dist/
 
     - name: Publish distribution 📦 to PyPI
       uses: pypa/gh-action-pypi-publish@release/v1
