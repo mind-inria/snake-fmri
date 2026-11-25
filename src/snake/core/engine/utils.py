@@ -15,25 +15,31 @@ def get_phantom_state(
     i: int,
     sim_conf: SimConfig,
     aggregate: bool = True,
-) -> [NDArray, NDArray]:
-    """Get phantom state after applying all temporal variation."""
+    return_affine: bool = False,
+) -> tuple[NDArray, NDArray | None] | tuple[NDArray, NDArray | None, NDArray]:
+    """Get phantom state after applying all temporal variation.
+
+    With ``return_affine``, also return the phantom affine before resampling to
+    the FOV (e.g. moved by motion): the resampled smaps only change with it.
+    """
     frame_phantom = deepcopy(phantom)
     for dyn_data in dyn_datas:
         frame_phantom = dyn_data.func(frame_phantom, dyn_data.data, i)
 
+    frame_affine = frame_phantom.affine
     frame_phantom = frame_phantom.resample(
         new_affine=sim_conf.fov.affine,
         new_shape=sim_conf.shape,
         use_gpu=True,
     )
-    return (
-        frame_phantom.contrast(
-            sim_conf=sim_conf,
-            resample=False,
-            aggregate=aggregate,
-        ),
-        frame_phantom.smaps,
+    state = frame_phantom.contrast(
+        sim_conf=sim_conf,
+        resample=False,
+        aggregate=aggregate,
     )
+    if return_affine:
+        return state, frame_phantom.smaps, frame_affine
+    return state, frame_phantom.smaps
 
 
 def fft(image: NDArray, axis: tuple[int, ...] | int = -1) -> NDArray:

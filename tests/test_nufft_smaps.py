@@ -6,7 +6,8 @@ from mrinufft import get_operator
 from mrinufft.operators import check_backend
 
 from snake.core.engine.nufft import NufftAcquisitionEngine
-from snake.core.phantom import Phantom
+from snake.core.engine.utils import get_phantom_state
+from snake.core.phantom import DynamicData, Phantom
 from snake.core.simulation import FOVConfig, GreConfig, HardwareConfig, SimConfig
 
 SHAPE = (24, 24, 16)
@@ -58,6 +59,49 @@ def test_simple_model_with_coil_maps(backend):
     for i, tr in enumerate(traj):
         op = get_operator(backend)(
             tr, shape=SHAPE, n_coils=N_COILS, smaps=phantom.smaps, squeeze_dims=False
+        )
+        ref = np.asarray(op.op(image.astype(np.complex64)[None])).reshape(N_COILS, -1)
+        np.testing.assert_allclose(
+            out[i], ref, rtol=1e-3, atol=1e-4 * np.abs(ref).max()
+        )
+
+
+def _shift_affine(phantom, data, i):
+    phantom.affine = phantom.affine.copy()
+    phantom.affine[:3, 3] += data[:, i]
+    return phantom
+
+
+@pytest.mark.parametrize("backend", ["finufft", "gpunufft"])
+@pytest.mark.parametrize("motion", [False, True])
+def test_smaps_updated_only_when_pose_changes(backend, motion, monkeypatch):
+    """Coil maps are set again only when the phantom moves, and stay correct."""
+    if not check_backend(backend):
+        pytest.skip(f"{backend} not available")
+    phantom, sim_conf, traj = _setup()
+    dyn_datas = []
+    if motion:
+        shifts = np.zeros((3, len(traj)), np.float32)
+        shifts[0] = 1.5 * np.arange(len(traj))
+        dyn_datas = [DynamicData("shift", shifts, _shift_affine)]
+
+    smaps_set = []
+    update = NufftAcquisitionEngine._update_nufft
+
+    def spy(nufft, samples, smaps, *args):
+        smaps_set.append(smaps is not None)
+        return update(nufft, samples, smaps, *args)
+
+    monkeypatch.setattr(NufftAcquisitionEngine, "_update_nufft", staticmethod(spy))
+    out = NufftAcquisitionEngine._job_model_simple(
+        phantom, dyn_datas, sim_conf, traj, backend
+    )
+    assert smaps_set == [True] + [motion] * (len(traj) - 1)
+
+    for i, tr in enumerate(traj):
+        image, smaps = get_phantom_state(phantom, dyn_datas, i, sim_conf)
+        op = get_operator(backend)(
+            tr, shape=SHAPE, n_coils=N_COILS, smaps=smaps, squeeze_dims=False
         )
         ref = np.asarray(op.op(image.astype(np.complex64)[None])).reshape(N_COILS, -1)
         np.testing.assert_allclose(

@@ -93,7 +93,11 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
         backend: str,
         slice_2d: bool = False,
     ) -> FourierOperatorBase:
-        """Create the operator at the first shot, else update its samples and maps."""
+        """Create the operator at the first shot, else update its samples and maps.
+
+        ``smaps=None`` keeps the current maps: setting them is costly for some
+        backends (gpunufft copies them to pinned memory).
+        """
         if nufft is None:
             return NufftAcquisitionEngine._init_model_nufft(
                 samples, sim_conf, backend=backend, slice_2d=slice_2d, smaps=smaps
@@ -125,10 +129,12 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
         t2s_decay = BaseAcquisitionEngine._job_get_T2s_decay(
             sim_conf.hardware.dwell_time_ms, echo_idx, n_samples, phantom
         )
+        prev_smaps_key = None
         for i, traj in enumerate(trajectories):
-            phantom_state, smaps = get_phantom_state(
-                phantom, dyn_datas, i, sim_conf, aggregate=False
+            phantom_state, smaps, frame_affine = get_phantom_state(
+                phantom, dyn_datas, i, sim_conf, aggregate=False, return_affine=True
             )
+            slice_loc = None
             if slice_2d:
                 slice_loc = round((traj[0, -1] + 0.5) * sim_conf.shape[-1])
                 samples = traj[:, :2]
@@ -138,9 +144,17 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
             else:
                 samples = traj
                 phantom_state = phantom_state[:, None, ...]
+            # The maps only change with the phantom pose or the slice.
+            smaps_key = (frame_affine.tobytes(), slice_loc)
             nufft = NufftAcquisitionEngine._update_nufft(
-                nufft, samples, smaps, sim_conf, nufft_backend, slice_2d
+                nufft,
+                samples,
+                smaps if smaps_key != prev_smaps_key else None,
+                sim_conf,
+                nufft_backend,
+                slice_2d,
             )
+            prev_smaps_key = smaps_key
             nufft.n_batchs = len(phantom.masks)  # number of tissues.
             ksp = nufft.op(phantom_state)
             # apply the T2s and sum over tissues
@@ -165,8 +179,12 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
             (chunk_size, sim_conf.hardware.n_coils, n_samples), dtype=np.complex64
         )
         nufft = None  # created at the first shot, with its coil maps
+        prev_smaps_key = None
         for i, traj in enumerate(trajectories):
-            phantom_state, smaps = get_phantom_state(phantom, dyn_datas, i, sim_conf)
+            phantom_state, smaps, frame_affine = get_phantom_state(
+                phantom, dyn_datas, i, sim_conf, return_affine=True
+            )
+            slice_loc = None
             if slice_2d:
                 slice_loc = int((traj[0, -1] + 0.5) * sim_conf.shape[-1])
                 samples = traj[:, :2]
@@ -176,9 +194,17 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
             else:
                 samples = traj
                 phantom_state = phantom_state[None, ...]
+            # The maps only change with the phantom pose or the slice.
+            smaps_key = (frame_affine.tobytes(), slice_loc)
             nufft = NufftAcquisitionEngine._update_nufft(
-                nufft, samples, smaps, sim_conf, nufft_backend, slice_2d
+                nufft,
+                samples,
+                smaps if smaps_key != prev_smaps_key else None,
+                sim_conf,
+                nufft_backend,
+                slice_2d,
             )
+            prev_smaps_key = smaps_key
             nufft.n_batchs = 1  # number of tissues.
             final_ksp[i] = nufft.op(phantom_state)
         return final_ksp
