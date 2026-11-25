@@ -64,6 +64,7 @@ def _validate_gpu_affine(use_gpu: bool = True) -> tuple[bool, Callable, ModuleTy
             use_gpu = False
     if not use_gpu:
         import numpy as xp
+
         with dup_filter:
             log.warning("Cupy not available, using CPU.")
         from scipy.ndimage import affine_transform
@@ -78,7 +79,7 @@ def apply_affine(
     output: NDArray[np.float32] = None,
     transform_affine: NDArray[np.float32] = None,
     use_gpu: bool = True,
-    mode="nearest",
+    mode: str = "nearest",
     **kwargs: Any,
 ) -> NDArray[np.float32]:
     """Apply the new affine on the data.

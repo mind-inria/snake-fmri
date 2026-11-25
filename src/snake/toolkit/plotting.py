@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from mpl_toolkits.axes_grid1.axes_divider import Size, make_axes_locatable
 from skimage.measure import find_contours
-from matplotlib.cm import ScalarMappable, _colormaps
+from matplotlib.cm import ScalarMappable
 
 
 def get_coolgraywarm(thresh: float = 3, max: float = 7) -> matplotlib.colorbar.Colorbar:
@@ -195,7 +195,7 @@ def plot_frames_activ(
     if rois is not None:
         if roi_colors is None:
             roi_colors = ["r", "g", "b", "y"][: len(rois)]
-        for roi, color in zip(rois, roi_colors):
+        for roi, color in zip(rois, roi_colors, strict=False):
             roi_cut = roi[slices][bbox].squeeze()
             contours = find_contours(roi_cut)
             for c in contours:

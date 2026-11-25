@@ -13,7 +13,7 @@ from functools import wraps
 from typing import Any, TypeVar
 from functools import partial
 
-from typing_extensions import dataclass_transform
+from typing import dataclass_transform
 
 T = TypeVar("T")
 

@@ -7,7 +7,7 @@ from collections import UserList
 from typing import Any, ClassVar, TypeVar
 
 import yaml
-from typing_extensions import dataclass_transform
+from typing import dataclass_transform
 
 from ..._meta import MetaDCRegister
 from ..phantom import DynamicData, KspaceDynamicData, Phantom

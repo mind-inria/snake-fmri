@@ -7,6 +7,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from typing import Any
 import numpy as np
 from numpy.typing import NDArray
+
 # Public mri-nufft API (the private module layout changed across versions).
 from mrinufft.trajectories import (
     R2D,

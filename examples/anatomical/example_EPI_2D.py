@@ -30,7 +30,7 @@ sim_conf = SimConfig(
 )
 sim_conf.hardware.n_coils = 8
 
-sim_conf.fov.res_mm = (3,3,3)
+sim_conf.fov.res_mm = (3, 3, 3)
 sim_conf
 
 # %%
@@ -114,7 +114,7 @@ with CartesianFrameDataLoader("example_EPI2D.mrd") as data_loader:
 
 from scipy.fft import ifftn, ifftshift, fftshift
 
-axes = (-2,-1)
+axes = (-2, -1)
 image_data = ifftshift(
     ifftn(fftshift(kspace_data, axes=axes), axes=axes, norm="ortho"), axes=axes
 )
@@ -129,7 +129,7 @@ from snake.toolkit.plotting import axis3dcut
 
 fig, ax = plt.subplots()
 
-axis3dcut(image_data.squeeze().T, None, None, cbar=False, cuts=(0.5,0.5,0.5), ax=ax)
+axis3dcut(image_data.squeeze().T, None, None, cbar=False, cuts=(0.5, 0.5, 0.5), ax=ax)
 plt.show()
 
 # %%

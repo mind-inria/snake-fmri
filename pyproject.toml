@@ -5,7 +5,7 @@ description = "A simulator and validator of fMRI reconstruction methods."
 # This field corresponds to the "Description" metadata field:
 readme = "README.md" # Optional
 
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dynamic = ["version"]
 
 license = {file = "LICENSE.txt"}
@@ -33,9 +33,9 @@ classifiers = [  # Optional
   # Specify the Python versions you support here. In particular, ensure
   # that you indicate you support Python 3. These classifiers are *not*
   # checked by "pip install". See instead "python_requires" below.
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
 ]
 
 dependencies = [
@@ -45,7 +45,7 @@ dependencies = [
   "pandas",
   "scikit-image",
   "brainweb-dl",
-  "mri-nufft[finufft,cufinufft]",
+  "mri-nufft[finufft,cufinufft]>=1.6.0",
   "ismrmrd",
   "hydra-core",
   "hydra-callbacks",
@@ -92,8 +92,9 @@ exclude_lines = ["pragma: no cover", "raise NotImplementedError"]
 profile="black"
 
 [tool.pytest.ini_options]
-minversion = "6.0"
+minversion = "8.0"
 testpaths=["tests"]
+markers = ["gpu: test needing a GPU."]
 addopts = [
     "--cov=snake",
     "--cov-report=term-missing",
@@ -124,8 +125,21 @@ convention = "numpy"
 "B018", # allow for useless expression (prints)
 "B019", # allow for functool cache
 ]
-"tests/test_*.py" = ["D", "ANN"]
+"tests/**" = ["D", "ANN"]
 
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.analysis]
+# Optional dependencies that cannot be installed everywhere (CUDA-bound, or the
+# toolkit extra). Anything not listed must resolve.
+allowed-unresolved-imports = [
+    "cupy.**",
+    "cupyx.**",
+    "fmri.**",
+    "modopt.**",
+    "mri.**",
+]
 
 [tool.basedpyright]
 
@@ -138,17 +152,17 @@ skip = ["docs/generated", "*.ipynb"]
 [dependency-groups]
 dev = [
     "ruff",
+    "ty",
     "codespell>=2.4.1",
     "ipykernel>=6.29.5",
     "ipympl>=0.9.6",
     "ipython>=8.32.0",
 ]
 test = [
-    "pytest",
+    "pytest>=8",
     "pytest-cov",
     "pytest-sugar",
     "pytest-xdist",
-    "pytest-cases",
 ]
 doc = [
     "myst-parser",

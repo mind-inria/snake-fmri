@@ -5,7 +5,7 @@ from dataclasses import field
 from typing import Any, ClassVar
 
 from numpy.typing import NDArray
-from typing_extensions import dataclass_transform
+from typing import dataclass_transform
 
 from snake.core.simulation import SimConfig
 from snake.mrd_utils import MRDLoader

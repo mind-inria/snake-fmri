@@ -3,7 +3,7 @@
 from __future__ import annotations
 import logging
 from typing import ClassVar, overload
-from typing_extensions import dataclass_transform
+from typing import dataclass_transform
 from numpy.typing import NDArray
 
 from snake._meta import MetaDCRegister
