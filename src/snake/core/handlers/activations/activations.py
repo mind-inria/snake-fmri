@@ -1,6 +1,10 @@
 """Activation Handler."""
 
+from typing import cast
+
+import nibabel as nib
 import numpy as np
+from nibabel.spatialimages import SpatialImage
 from numpy.typing import NDArray
 import pandas as pd
 
@@ -37,6 +41,10 @@ class ActivationMixin(LogMixin):
         Name of the atlas to use for the ROI.
     atlas_label: int | str, default=-1
         Label of the ROI in the atlas.
+    roi_file: str, default=None
+        NIfTI volume giving, for each voxel, the fraction of activated tissue in
+        the space of the phantom (e.g. subject space). It is resampled to the
+        phantom grid and used as is, taking precedence over ``atlas``.
 
 
     Notes
@@ -65,12 +73,15 @@ class ActivationMixin(LogMixin):
     atlas: str | None = "hardvard-oxford__cort-maxprob-thr50-1mm"
     atlas_label: int | str = ""
     roi_threshold: float | None = None
+    roi_file: str | None = None
 
     def get_static(self, phantom: Phantom, sim_config: SimConfig) -> Phantom:
         """Get the static ROI."""
         # shape: tuple[int, ...] | None = phantom.tissues_mask.shape[1:]
         tissue_index = phantom.labels == self.base_tissue_name
-        if self.atlas is None:
+        if self.roi_file is not None:
+            roi = self._get_roi_file(phantom)
+        elif self.atlas is None:
             roi = self._get_roi_base(phantom)
         else:
             roi = self._get_roi_atlas(phantom)
@@ -111,6 +122,20 @@ class ActivationMixin(LogMixin):
         roi_base[~ellipsoid] = 0
 
         return roi_base
+
+    def _get_roi_file(self, phantom: Phantom) -> NDArray:
+        """Get the ROI from a NIfTI file."""
+        if self.roi_file is None:
+            raise ValueError("roi_file is not specified.")
+        image = cast(SpatialImage, nib.load(self.roi_file))
+        return apply_affine(
+            np.asarray(image.dataobj, dtype=np.float32),
+            old_affine=image.affine,
+            new_affine=phantom.affine,
+            new_shape=phantom.anat_shape,
+            use_gpu=True,
+            order=1,
+        )
 
     def _get_roi_atlas(self, phantom: Phantom) -> NDArray:
         """Get the ROI from the atlas.
@@ -227,6 +252,7 @@ class BlockActivationHandler(ActivationMixin, AbstractHandler):
     atlas: str | None = "hardvard-oxford__cort-maxprob-thr50-1mm"
     atlas_label: int | str = 48
     roi_threshold: float | None = None
+    roi_file: str | None = None
 
     def __post_init__(self):
         self.event_condition = block_design(
