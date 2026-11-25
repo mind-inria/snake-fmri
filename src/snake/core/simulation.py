@@ -5,7 +5,7 @@ import logging
 from dataclasses import dataclass, field
 import numpy as np
 from snake._meta import ThreeInts, ThreeFloats
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.spatial.transform import Rotation as R
 from .._meta import dataclass_repr_html
 
@@ -102,7 +102,18 @@ class FOVConfig:
         res_mm = np.sqrt(np.sum(affine[:3, :3] ** 2, axis=0))
         offset = affine[:3, 3]
         angles = R.from_matrix(affine[:3, :3] / res_mm).as_euler("xyz", degrees=True)
-        return cls(res_mm=res_mm, offset=offset, angles=angles, size=size)
+
+        # Plain floats: the representation is stored in the MRD header.
+        def floats(values: ArrayLike) -> tuple[float, float, float]:
+            x, y, z = np.asarray(values, dtype=float).tolist()
+            return x, y, z
+
+        return cls(
+            res_mm=floats(res_mm),
+            offset=floats(offset),
+            angles=floats(angles),
+            size=floats(size),
+        )
 
     @property
     def affine(self) -> NDArray[np.float32]:

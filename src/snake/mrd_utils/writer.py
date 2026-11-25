@@ -29,53 +29,24 @@ def get_mrd_header(
     sim_conf: SimConfig, engine: str, model: str, slice_2d: bool
 ) -> mrd.xsd.ismrmrdHeader:
     """Create a MRD Header for snake-fmri data."""
-    H = mrd.xsd.ismrmrdHeader()
-    # Experimental conditions
-    H.experimentalConditions = mrd.xsd.experimentalConditionsType(
-        H1resonanceFrequency_Hz=int(Gammas.H * 1e3),
+    xsd = mrd.xsd
+    x, y, z = (float(s) for s in sim_conf.fov_mm)
+    nx, ny, nz = (int(s) for s in sim_conf.shape)
+    space = xsd.encodingSpaceType(
+        matrixSize=xsd.matrixSizeType(x=nx, y=ny, z=nz),
+        fieldOfView_mm=xsd.fieldOfViewMm(x=x, y=y, z=z),
     )
-
-    # Acquisition System Information
-    H.acquisitionSystemInformation = mrd.xsd.acquisitionSystemInformationType(
-        deviceID="SNAKE",
-        systemVendor="SNAKE",
-        systemModel=f"{version}-{engine}",
-        deviceSerialNumber=42,
-        systemFieldStrength_T=sim_conf.hardware.field,
-        receiverChannels=sim_conf.hardware.n_coils,
-    )
-
-    # Encoding
-    # FOV computation
-    input_fov = mrd.xsd.fieldOfViewMm(*sim_conf.fov_mm)
-    input_matrix = mrd.xsd.matrixSizeType(*sim_conf.shape)
-
-    output_fov = mrd.xsd.fieldOfViewMm(*sim_conf.fov_mm)
-    output_matrix = mrd.xsd.matrixSizeType(*sim_conf.shape)
-
     # FIXME: update the encoding in acquisition writer.
-    encoding = mrd.xsd.encodingType(
-        encodedSpace=mrd.xsd.encodingSpaceType(input_matrix, input_fov),
-        reconSpace=mrd.xsd.encodingSpaceType(output_matrix, output_fov),
-        trajectory=mrd.xsd.trajectoryType.OTHER,
-        encodingLimits=mrd.xsd.encodingLimitsType(
-            kspace_encoding_step_0=-1,
-            kspace_encoding_step_1=-1,
-            kspace_encoding_step_2=-1,
-            repetition=-1,
-        ),
+    encoding = xsd.encodingType(
+        encodedSpace=space,
+        reconSpace=space,
+        trajectory=xsd.trajectoryType.OTHER,
+        # filled by the sampler
+        encodingLimits=xsd.encodingLimitsType(),
     )
-    H.encoding.append(encoding)
-
-    # Sequence Parameters
-    H.sequenceParameters = mrd.xsd.sequenceParametersType(
-        TR=sim_conf.seq.TR,
-        TE=sim_conf.seq.TE,
-        flipAngle_deg=sim_conf.seq.FA,
-    )
-    H.userParameters = mrd.xsd.userParametersType(
+    user_parameters = xsd.userParametersType(
         userParameterDouble=[
-            mrd.xsd.userParameterDoubleType(name=name, value=value)
+            xsd.userParameterDoubleType(name=name, value=value)
             for name, value in [
                 ("gmax", sim_conf.hardware.gmax),
                 ("smax", sim_conf.hardware.smax),
@@ -86,7 +57,7 @@ def get_mrd_header(
             ]
         ],
         userParameterString=[
-            mrd.xsd.userParameterStringType(name=name, value=value)
+            xsd.userParameterStringType(name=name, value=value)
             for name, value in [
                 ("engine_model", model),
                 ("slice_2d", str(slice_2d)),
@@ -96,7 +67,26 @@ def get_mrd_header(
         ],
     )
 
-    return H
+    return xsd.ismrmrdHeader(
+        experimentalConditions=xsd.experimentalConditionsType(
+            H1resonanceFrequency_Hz=int(Gammas.H * 1e3),
+        ),
+        acquisitionSystemInformation=xsd.acquisitionSystemInformationType(
+            deviceID="SNAKE",
+            systemVendor="SNAKE",
+            systemModel=f"{version}-{engine}",
+            deviceSerialNumber="42",
+            systemFieldStrength_T=sim_conf.hardware.field,
+            receiverChannels=sim_conf.hardware.n_coils,
+        ),
+        encoding=[encoding],
+        sequenceParameters=xsd.sequenceParametersType(
+            TR=[sim_conf.seq.TR],
+            TE=[sim_conf.seq.TE],
+            flipAngle_deg=[sim_conf.seq.FA],
+        ),
+        userParameters=user_parameters,
+    )
 
 
 def add_dynamic_mrd(
@@ -110,16 +100,22 @@ def add_dynamic_mrd(
     hdr.waveformInformation.append(
         mrd.xsd.waveformInformationType(
             waveformName=dynamic.name,
-            waveformType=waveform_id,
+            # The schema only names the physiological types: the identifier
+            # linking to the waveform data is a user parameter.
+            waveformType=mrd.xsd.waveformInformationTypeWaveformType.OTHER,
             userParameters=mrd.xsd.userParametersType(
+                userParameterLong=[
+                    mrd.xsd.userParameterLongType(name="waveform_id", value=waveform_id)
+                ],
                 userParameterBase64=[
                     mrd.xsd.userParameterBase64Type(
-                        dynamic.name, obj2b64encode(dynamic.func)
+                        name=dynamic.name, value=obj2b64encode(dynamic.func)
                     )
                 ],
                 userParameterString=[
                     mrd.xsd.userParameterStringType(
-                        "domain", "kspace" if dynamic.in_kspace else "image"
+                        name="domain",
+                        value="kspace" if dynamic.in_kspace else "image",
                     )
                 ],
             ),
@@ -165,8 +161,8 @@ def add_coil_cov_mrd(
         "coil_cov",
         mrd.image.Image(
             head=mrd.image.ImageHeader(
-                matrixSize=mrd.xsd.matrixSizeType(*coil_cov.shape),
-                fieldOfView_mm=mrd.xsd.fieldOfViewMm(*coil_cov.shape),
+                matrix_size=(*coil_cov.shape, 1),
+                field_of_view=(*coil_cov.shape, 1),
                 channels=1,
                 acquisition_time_stamp=0,
             ),

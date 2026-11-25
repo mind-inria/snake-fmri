@@ -28,7 +28,7 @@ class RandomMotionImageHandler(AbstractHandler):
     motion_file: str
         If provided, the motion file is loaded and resampled to match the number
         of frames in the simulation. The motion is then added to the data.
-    motion_file_tr: float
+    motion_file_tr_ms: float
         Original TR of the motion file, in seconds.
 
     Notes
@@ -44,7 +44,7 @@ class RandomMotionImageHandler(AbstractHandler):
     """
 
     __handler_name__ = "motion-image"
-    __updates_sim_conf = True  # notify that we are changing the sim_conf.
+    __updates_sim_conf__ = True  # notify that we are changing the sim_conf.
     ts_std_mms: tuple[float, float, float] | None = None
     rs_std_degs: tuple[float, float, float] | None = None
 
@@ -53,7 +53,7 @@ class RandomMotionImageHandler(AbstractHandler):
 
     def __post_init__(self):
         if (self.ts_std_mms is None or self.rs_std_degs is None) and (
-            self.motion_file is None or self.motion_file_tr is None
+            self.motion_file is None or self.motion_file_tr_ms is None
         ):
             raise ValueError(
                 "At least one of ts_std_mm, rs_std_mm or motion_file must be provided."

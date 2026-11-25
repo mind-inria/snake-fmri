@@ -376,7 +376,11 @@ class MRDLoader(LogMixin):
 
     def get_coil_cov(self) -> NDArray | None:
         """Load the coil covariance from the dataset."""
-        return self._get_image_data("coil_cov")
+        image = self._get_image_data("coil_cov")
+        if image is None:
+            return None
+        # stored as an image with singleton channel and slice axes
+        return image.reshape(self.n_coils, self.n_coils)
 
 
 class CartesianFrameDataLoader(MRDLoader):
@@ -392,8 +396,18 @@ class CartesianFrameDataLoader(MRDLoader):
             image = ifft(kspace)
     """
 
-    def get_kspace_frame(self, idx: int) -> tuple[np.ndarray, np.ndarray]:
-        """Get the k-space frame."""
+    def get_kspace_frame(
+        self, idx: int, shot_dim: bool = False
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Get the k-space frame.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the frame.
+        shot_dim : bool, optional
+            Unused: Cartesian data is returned on the grid.
+        """
         kspace = np.zeros((self.n_coils, *self.shape), dtype=np.complex64)
         mask = np.zeros(self.shape, dtype=bool)
 
@@ -482,7 +496,7 @@ def parse_sim_conf(header: mrd.xsd.ismrmrdHeader) -> SimConfig:
         "gmax": float,
         "smax": float,
         "dwell_time_ms": float,
-        "max_sim_time": int,
+        "max_sim_time": float,
         "rng_seed": int,
         "TR_eff": float,
     }
@@ -559,7 +573,7 @@ def parse_waveform_information(hdr: mrd.xsd.ismrmrdHeader) -> dict[int, dict]:
                 else:
                     raise ValueError(f"Unknown parameter type {ptype}")
 
-        waveform_info[int(wi.waveformType)] = infos
+        waveform_info[infos.pop("waveform_id")] = infos
 
     return waveform_info
 

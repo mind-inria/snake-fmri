@@ -92,11 +92,13 @@ class NonCartesianAcquisitionSampler(BaseSampler):
 
         hdr = mrd.xsd.CreateFromDocument(dataset.read_xml_header())
         hdr.encoding[0].encodingLimits = mrd.xsd.encodingLimitsType(
-            kspace_encoding_step_0=mrd.xsd.limitType(0, n_samples, n_samples // 2),
-            kspace_encoding_step_1=mrd.xsd.limitType(
-                0, n_shots_frame, n_shots_frame // 2
+            kspace_encoding_step_0=mrd.xsd.limitType(
+                minimum=0, maximum=n_samples, center=n_samples // 2
             ),
-            repetition=mrd.xsd.limitType(0, n_ksp_frames, 0),
+            kspace_encoding_step_1=mrd.xsd.limitType(
+                minimum=0, maximum=n_shots_frame, center=n_shots_frame // 2
+            ),
+            repetition=mrd.xsd.limitType(minimum=0, maximum=n_ksp_frames, center=0),
         )
         dataset.write_xml_header(mrd.xsd.ToXML(hdr))  # write the updated header back
 
@@ -405,13 +407,15 @@ class EPI3dAcquisitionSampler(BaseSampler):
         hdr = mrd.xsd.CreateFromDocument(dataset.read_xml_header())
         hdr.encoding[0].encodingLimits = mrd.xsd.encodingLimitsType(
             kspace_encoding_step_0=mrd.xsd.limitType(
-                0, sim_conf.shape[2], sim_conf.shape[2] // 2
+                minimum=0, maximum=sim_conf.shape[2], center=sim_conf.shape[2] // 2
             ),
             kspace_encoding_step_1=mrd.xsd.limitType(
-                0, sim_conf.shape[1], sim_conf.shape[1] // 2
+                minimum=0, maximum=sim_conf.shape[1], center=sim_conf.shape[1] // 2
             ),
-            slice=mrd.xsd.limitType(0, sim_conf.shape[0], sim_conf.shape[0] // 2),
-            repetition=mrd.xsd.limitType(0, n_ksp_frames, 0),
+            slice=mrd.xsd.limitType(
+                minimum=0, maximum=sim_conf.shape[0], center=sim_conf.shape[0] // 2
+            ),
+            repetition=mrd.xsd.limitType(minimum=0, maximum=n_ksp_frames, center=0),
         )
 
         dataset.write_xml_header(mrd.xsd.ToXML(hdr))  # write the updated header back
@@ -587,13 +591,15 @@ class EVI3dAcquisitionSampler(BaseSampler):
         hdr = mrd.xsd.CreateFromDocument(dataset.read_xml_header())
         hdr.encoding[0].encodingLimits = mrd.xsd.encodingLimitsType(
             kspace_encoding_step_0=mrd.xsd.limitType(
-                0, sim_conf.shape[2], sim_conf.shape[2] // 2
+                minimum=0, maximum=sim_conf.shape[2], center=sim_conf.shape[2] // 2
             ),
             kspace_encoding_step_1=mrd.xsd.limitType(
-                0, sim_conf.shape[1], sim_conf.shape[1] // 2
+                minimum=0, maximum=sim_conf.shape[1], center=sim_conf.shape[1] // 2
             ),
-            slice=mrd.xsd.limitType(0, sim_conf.shape[0], sim_conf.shape[0] // 2),
-            repetition=mrd.xsd.limitType(0, n_ksp_frames, 0),
+            slice=mrd.xsd.limitType(
+                minimum=0, maximum=sim_conf.shape[0], center=sim_conf.shape[0] // 2
+            ),
+            repetition=mrd.xsd.limitType(minimum=0, maximum=n_ksp_frames, center=0),
         )
 
         dataset.write_xml_header(mrd.xsd.ToXML(hdr))  # write the updated header back

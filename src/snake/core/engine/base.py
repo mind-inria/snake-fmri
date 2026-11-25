@@ -19,7 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tqdm.auto import tqdm
 
-from typing_extensions import dataclass_transform
+from typing import dataclass_transform
 
 from snake._meta import EnvConfig, MetaDCRegister, batched
 
@@ -265,13 +265,17 @@ class BaseAcquisitionEngine(metaclass=MetaEngine):
             chunk_list = list(batched(shot_idxs, worker_chunk_size))
             ideal_phantom = phantom.contrast(sim_conf=sim_conf, aggregate=True)
 
-            coil_cov = data_loader.get_coil_cov() or np.eye(sim_conf.hardware.n_coils)
+            coil_cov = data_loader.get_coil_cov()
+            if coil_cov is None:
+                coil_cov = np.eye(sim_conf.hardware.n_coils)
+            if np.any(np.imag(coil_cov)):
+                raise NotImplementedError("Complex noise covariance.")
+            coil_cov = np.real(coil_cov)
             if self.snr > 0:
                 energy = np.mean(ideal_phantom**2)
                 coil_cov = coil_cov * energy / self.snr
 
         del ideal_phantom
-
 
         # Reduce the number of workers if the number of chunks is smaller
         # than the number of workers
