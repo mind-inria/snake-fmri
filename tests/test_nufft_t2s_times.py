@@ -50,6 +50,17 @@ def test_t2s_decay_referenced_to_echo():
     np.testing.assert_allclose(np.diff(t), sim_conf.hardware.dwell_time_ms, rtol=1e-5)
 
 
+def test_echo_found_despite_constant_offset():
+    """A stack-of-spirals shot far from kz=0 still crosses the axis at its echo."""
+    _, sim_conf, _ = _setup()
+    kx = np.arange(-100, 101) * 1e-5
+    traj = np.stack([kx, 0 * kx, np.full_like(kx, -0.5)], -1)[None].astype(np.float32)
+
+    t = NufftAcquisitionEngine._sample_times_ms(sim_conf, traj)
+
+    assert t[100] == 0
+
+
 def test_explicit_sample_times():
     phantom, sim_conf, traj = _setup()
     times = np.linspace(-3, 7, traj.shape[1])

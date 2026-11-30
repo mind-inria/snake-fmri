@@ -54,16 +54,45 @@ class BaseAcquisitionEngine(metaclass=MetaEngine):
         The signal to noise ratio, by default np.inf.
     slice_2d : bool, optional
         Whether to slice the 2D data, by default False.
+    absolute_noise : bool, optional
+        If True, ``coil_cov`` is the covariance :math:`E[n n^H]` of the noise added
+        to each sample, in the units of the simulated k-space, and ``snr`` is
+        ignored. By default (False) the covariance is scaled by the energy of the
+        phantom over ``snr``.
     """
 
     __engine_name__: ClassVar[str]
     __registry__: ClassVar[dict[str, type[BaseAcquisitionEngine]]]
     __mp_mode__: ClassVar[str] = "fork"
+    #: Whether the engine models the field map of the phantom.
+    supports_off_resonance: ClassVar[bool] = False
 
     log: ClassVar[logging.Logger]
     model: str = "simple"
     snr: float = np.inf
     slice_2d: bool = False
+    absolute_noise: bool = False
+
+    def _job_kwargs(self) -> dict[str, Any]:
+        """Engine settings given to the acquisition model of every chunk."""
+        return {"slice_2d": self.slice_2d}
+
+    def _noise_covariance(
+        self,
+        coil_cov: NDArray | None,
+        ideal_phantom: NDArray,
+        sim_conf: SimConfig,
+    ) -> NDArray | None:
+        """Covariance of the real (and imaginary) part of the noise, if any."""
+        if self.absolute_noise:
+            if coil_cov is None:
+                raise ValueError("absolute_noise needs a coil covariance matrix.")
+            return coil_cov / 2
+        if not self.snr > 0:
+            return None
+        if coil_cov is None:
+            coil_cov = np.eye(sim_conf.hardware.n_coils)
+        return coil_cov * np.mean(ideal_phantom**2) / self.snr
 
     def _get_chunk_list(
         self,
@@ -127,7 +156,16 @@ class BaseAcquisitionEngine(metaclass=MetaEngine):
         chunk: Sequence[int],
         tmp_dir: str,
         shared_phantom_props: (
-            tuple[str, ArrayProps, ArrayProps, ArrayProps, ArrayProps | None] | None
+            tuple[
+                str,
+                ArrayProps,
+                ArrayProps,
+                ArrayProps,
+                ArrayProps | None,
+                ArrayProps,
+                ArrayProps | None,
+            ]
+            | None
         ) = None,
         **kwargs: Mapping[str, Any],
     ) -> str:
@@ -224,6 +262,15 @@ class BaseAcquisitionEngine(metaclass=MetaEngine):
         if handlers is None:
             handlers = []
 
+        if (
+            not self.supports_off_resonance
+            and phantom.field_map is not None
+            and np.any(phantom.field_map)
+        ):
+            raise NotImplementedError(
+                f"The {self.__engine_name__} engine does not model off-resonance."
+            )
+
         if any(h.__updates_sim_conf__ for h in handlers) and resample_early:
             self.log.warning(
                 "Handlers are updating the sim_conf, incompatible with resample_early"
@@ -265,15 +312,9 @@ class BaseAcquisitionEngine(metaclass=MetaEngine):
             chunk_list = list(batched(shot_idxs, worker_chunk_size))
             ideal_phantom = phantom.contrast(sim_conf=sim_conf, aggregate=True)
 
-            coil_cov = data_loader.get_coil_cov()
-            if coil_cov is None:
-                coil_cov = np.eye(sim_conf.hardware.n_coils)
-            if np.any(np.imag(coil_cov)):
-                raise NotImplementedError("Complex noise covariance.")
-            coil_cov = np.real(coil_cov)
-            if self.snr > 0:
-                energy = np.mean(ideal_phantom**2)
-                coil_cov = coil_cov * energy / self.snr
+            noise_cov = self._noise_covariance(
+                data_loader.get_coil_cov(), ideal_phantom, sim_conf
+            )
 
         del ideal_phantom
 
@@ -317,8 +358,7 @@ class BaseAcquisitionEngine(metaclass=MetaEngine):
                     chunk_id,
                     tmp_dir=tmp_chunk_dir,
                     shared_phantom_props=phantom_props,
-                    slice_2d=self.slice_2d,
-                    **kwargs,
+                    **{**self._job_kwargs(), **kwargs},
                 ): chunk_id
                 for chunk_id in chunk_list
             }
@@ -333,9 +373,8 @@ class BaseAcquisitionEngine(metaclass=MetaEngine):
                     pbar.update(worker_chunk_size)
                 chunk_ksp = np.load(f_chunk)
                 # Add noise
-                if self.snr > 0:
-                    noise = get_noise(chunk_ksp, coil_cov, sim_conf.rng)
-                    chunk_ksp += noise
+                if noise_cov is not None:
+                    chunk_ksp += get_noise(chunk_ksp, noise_cov, sim_conf.rng)
 
                 self._write_chunk_data(
                     data_loader,

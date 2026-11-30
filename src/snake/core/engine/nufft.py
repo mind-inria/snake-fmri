@@ -1,6 +1,6 @@
 """Acquisition engine using nufft."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import ismrmrd as mrd
@@ -13,17 +13,49 @@ from snake.core.phantom.utils import PropTissueEnum
 from snake.core.simulation import SimConfig
 
 from .base import BaseAcquisitionEngine
-from .utils import get_phantom_state
+from .off_resonance import OffResonanceCache, off_resonance_operator
+from .utils import get_frame_phantom
 
 
 class NufftAcquisitionEngine(BaseAcquisitionEngine):
-    """Acquisition engine using nufft."""
+    """Acquisition engine using nufft.
+
+    If the phantom has a field map, the off-resonance is simulated during the
+    readout (see :mod:`snake.core.engine.off_resonance`). It costs ``orc_rank``
+    times more transforms.
+
+    Parameters
+    ----------
+    orc_rank : int, optional
+        Rank of the off-resonance approximation, ``-1`` (default) to meet
+        ``orc_tolerance``.
+    orc_method : str, optional
+        Factorization of mri-nufft: ``svd`` (default), ``mti`` or ``mfi``.
+    orc_n_bins : int, optional
+        Number of bins of the field map histogram.
+    orc_tolerance : float, optional
+        Relative error of the off-resonance targeted by the automatic rank.
+    """
 
     __engine_name__ = "NUFFT"
     __mp_mode__ = "spawn"
+    supports_off_resonance = True
     model: str = "simple"
     snr: float = np.inf
     slice_2d: bool = False
+    orc_rank: int = -1
+    orc_method: str = "svd"
+    orc_n_bins: int = 4096
+    orc_tolerance: float = 5e-3
+
+    def _job_kwargs(self) -> dict[str, Any]:
+        orc_settings = {
+            "rank": self.orc_rank,
+            "method": self.orc_method,
+            "n_bins": self.orc_n_bins,
+            "tolerance": self.orc_tolerance,
+        }
+        return super()._job_kwargs() | {"orc_settings": orc_settings}
 
     def _job_trajectories(
         self,
@@ -129,7 +161,9 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
                     f"sample_times_ms has {t.size} values for {n_samples} samples/shot."
                 )
             return t
-        echo_idx = int(np.argmin(np.sum(np.abs(trajectories[0]) ** 2, axis=-1)))
+        # double precision: in float32 a constant offset (e.g. kz) hides the minimum
+        shot = np.asarray(trajectories[0], dtype=np.float64)
+        echo_idx = int(np.argmin(np.sum(shot**2, axis=-1)))
         return sim_conf.hardware.dwell_time_ms * (
             np.arange(n_samples, dtype=np.float32) - echo_idx
         )
@@ -141,7 +175,6 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
         sim_conf: SimConfig,
         trajectories: NDArray,
         nufft_backend: str,
-        slice_2d: bool = False,
         sample_times_ms: NDArray | None = None,
         **kwargs: Any,
     ) -> np.ndarray:
@@ -150,51 +183,20 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
         ``sample_times_ms`` optionally gives the time of each sample of a shot
         relative to the echo (default: from the dwell time).
         """
-        chunk_size, n_samples, _ = trajectories.shape
-
-        final_ksp = np.zeros(
-            (chunk_size, sim_conf.hardware.n_coils, n_samples), dtype=np.complex64
-        )
-        nufft = None  # created at the first shot, with its coil maps
-
-        # time from the echo of each sample
         t_ms = NufftAcquisitionEngine._sample_times_ms(
             sim_conf, trajectories, sample_times_ms
         )
         t2s_decay = np.exp(-t_ms[None, :] / phantom.props[:, PropTissueEnum.T2s, None])
-        prev_smaps_key = None
-        for i, traj in enumerate(trajectories):
-            phantom_state, smaps, frame_affine = get_phantom_state(
-                phantom, dyn_datas, i, sim_conf, aggregate=False, return_affine=True
-            )
-            slice_loc = None
-            if slice_2d:
-                slice_loc = round((traj[0, -1] + 0.5) * sim_conf.shape[-1])
-                samples = traj[:, :2]
-                if smaps is not None:
-                    smaps = smaps[..., slice_loc]
-                phantom_state = phantom_state[:, None, ..., slice_loc]
-            else:
-                samples = traj
-                phantom_state = phantom_state[:, None, ...]
-            # The maps only change with the phantom pose or the slice.
-            smaps_key = (frame_affine.tobytes(), slice_loc)
-            nufft = NufftAcquisitionEngine._update_nufft(
-                nufft,
-                samples,
-                smaps if smaps_key != prev_smaps_key else None,
-                sim_conf,
-                nufft_backend,
-                slice_2d,
-            )
-            prev_smaps_key = smaps_key
-            nufft.n_batchs = len(phantom.masks)  # number of tissues.
-            ksp = nufft.op(phantom_state)
-            # apply the T2s and sum over tissues
-            # final_ksp[i] = np.sum(ksp * t2s_decay[:, None, :], axis=0)
-            final_ksp[i] = np.einsum("kij, kj-> ij", ksp, t2s_decay)
-
-        return final_ksp
+        return NufftAcquisitionEngine._acquire(
+            phantom,
+            dyn_datas,
+            sim_conf,
+            trajectories,
+            nufft_backend,
+            t_ms,
+            t2s_decay,
+            **kwargs,
+        )
 
     @staticmethod
     def _job_model_simple(
@@ -203,31 +205,69 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
         sim_conf: SimConfig,
         trajectories: NDArray,
         nufft_backend: str,
-        slice_2d: bool = False,
+        sample_times_ms: NDArray | None = None,
         **kwargs: Any,
     ) -> np.ndarray:
         """Acquire k-space data. No T2s decay."""
+        t_ms = NufftAcquisitionEngine._sample_times_ms(
+            sim_conf, trajectories, sample_times_ms
+        )
+        return NufftAcquisitionEngine._acquire(
+            phantom,
+            dyn_datas,
+            sim_conf,
+            trajectories,
+            nufft_backend,
+            t_ms,
+            decay=None,
+            **kwargs,
+        )
+
+    @staticmethod
+    def _acquire(
+        phantom: Phantom,
+        dyn_datas: list[DynamicData],
+        sim_conf: SimConfig,
+        trajectories: NDArray,
+        nufft_backend: str,
+        t_ms: NDArray,
+        decay: NDArray | None,
+        slice_2d: bool = False,
+        orc_settings: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> np.ndarray:
+        """Acquire the shots of a chunk.
+
+        ``decay``, of shape ``(n_tissues, n_samples)``, weights the signal of each
+        tissue along the readout. If ``None``, the tissues are summed in the image
+        domain, which costs a single transform per shot.
+        """
         chunk_size, n_samples, _ = trajectories.shape
+        aggregate = decay is None
+        if decay is None:
+            decay = np.ones((1, n_samples), dtype=np.float32)
 
         final_ksp = np.zeros(
             (chunk_size, sim_conf.hardware.n_coils, n_samples), dtype=np.complex64
         )
         nufft = None  # created at the first shot, with its coil maps
+        off_resonance = OffResonanceCache(t_ms, sim_conf.seq.TE, **(orc_settings or {}))
         prev_smaps_key = None
         for i, traj in enumerate(trajectories):
-            phantom_state, smaps, frame_affine = get_phantom_state(
-                phantom, dyn_datas, i, sim_conf, return_affine=True
+            frame, frame_affine = get_frame_phantom(phantom, dyn_datas, i, sim_conf)
+            state = frame.contrast(
+                sim_conf=sim_conf, resample=False, aggregate=aggregate
             )
-            slice_loc = None
+            # batch of images (one per tissue, or their sum), with a coil axis
+            images = state.reshape(-1, 1, *state.shape[-3:])
+            samples, smaps, slice_loc = traj, frame.smaps, None
             if slice_2d:
-                slice_loc = int((traj[0, -1] + 0.5) * sim_conf.shape[-1])
+                slice_loc = round((traj[0, -1] + 0.5) * sim_conf.shape[-1])
                 samples = traj[:, :2]
+                images = images[..., slice_loc]
                 if smaps is not None:
-                    smaps = smaps[..., slice_loc]
-                phantom_state = phantom_state[None, ..., slice_loc]
-            else:
-                samples = traj
-                phantom_state = phantom_state[None, ...]
+                    # mri-nufft requires contiguous maps
+                    smaps = np.ascontiguousarray(smaps[..., slice_loc])
             # The maps only change with the phantom pose or the slice.
             smaps_key = (frame_affine.tobytes(), slice_loc)
             nufft = NufftAcquisitionEngine._update_nufft(
@@ -239,8 +279,11 @@ class NufftAcquisitionEngine(BaseAcquisitionEngine):
                 slice_2d,
             )
             prev_smaps_key = smaps_key
-            nufft.n_batchs = 1  # number of tissues.
-            final_ksp[i] = nufft.op(phantom_state)
+            nufft.n_batchs = len(images)
+            operator = off_resonance_operator(nufft, off_resonance(frame), slice_loc)
+            # apply the decay and sum over the batch
+            final_ksp[i] = np.einsum("kij,kj->ij", operator.op(images), decay)
+
         return final_ksp
 
     def _write_chunk_data(

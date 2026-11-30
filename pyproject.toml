@@ -45,7 +45,9 @@ dependencies = [
   "pandas",
   "scikit-image",
   "brainweb-dl",
-  "mri-nufft[finufft,cufinufft]>=1.6.0",
+  # unreleased features of master. PyPI rejects direct references: use a version
+  # bound again before releasing.
+  "mri-nufft[finufft,cufinufft] @ git+https://github.com/mind-inria/mri-nufft@master",
   "ismrmrd",
   "hydra-core",
   "hydra-callbacks",

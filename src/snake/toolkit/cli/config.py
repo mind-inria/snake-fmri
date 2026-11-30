@@ -45,6 +45,7 @@ class EngineConfig:
     snr: float = 0
     nufft_backend: str = "finufft"
     slice_2d: bool = False
+    orc_rank: int = -1  # off-resonance rank (NUFFT engine), -1 for automatic
 
 
 @dataclass

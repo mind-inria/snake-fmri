@@ -8,6 +8,7 @@ from mrinufft.operators import check_backend
 from snake.core.engine.nufft import NufftAcquisitionEngine
 from snake.core.engine.utils import get_phantom_state
 from snake.core.phantom import DynamicData, Phantom
+from snake.core.phantom.utils import PropTissueEnum
 from snake.core.simulation import FOVConfig, GreConfig, HardwareConfig, SimConfig
 
 SHAPE = (24, 24, 16)
@@ -104,6 +105,42 @@ def test_smaps_updated_only_when_pose_changes(backend, motion, monkeypatch):
             tr, shape=SHAPE, n_coils=N_COILS, smaps=smaps, squeeze_dims=False
         )
         ref = np.asarray(op.op(image.astype(np.complex64)[None])).reshape(N_COILS, -1)
+        np.testing.assert_allclose(
+            out[i], ref, rtol=1e-3, atol=1e-4 * np.abs(ref).max()
+        )
+
+
+@pytest.mark.parametrize("with_smaps", [False, True])
+@pytest.mark.parametrize("model", ["simple", "T2s"])
+def test_slice_2d_acquires_the_slice_of_the_shot(model, with_smaps):
+    """The slice index is recovered despite the float32 rounding of kz."""
+    phantom, sim_conf, traj = _setup(n_shots=1)
+    n_slices = 44
+    shape = (*SHAPE[:2], n_slices)
+    sim_conf.fov = FOVConfig(size=shape, offset=(0, 0, 0), res_mm=(1, 1, 1))
+    rng = np.random.default_rng(0)
+    phantom.masks = rng.random((1, *shape)).astype(np.float32)
+    if with_smaps:
+        phantom.smaps = rng.random((N_COILS, *shape)).astype(np.complex64)
+    else:
+        phantom.smaps = None
+        sim_conf.hardware.n_coils = 1
+    n_coils = sim_conf.hardware.n_coils
+    phantom.props[:, PropTissueEnum.T2s] = np.inf
+    traj = np.repeat(traj, n_slices, axis=0)
+    kz = (np.arange(n_slices) - n_slices // 2) / n_slices
+    traj[..., 2] = kz.astype(np.float32)[:, None]
+    job = getattr(NufftAcquisitionEngine, f"_job_model_{model}")
+
+    out = job(phantom, [], sim_conf, traj, "finufft", slice_2d=True)
+
+    image = phantom.contrast(sim_conf=sim_conf, resample=False).astype(np.complex64)
+    coil_images = image[None] * (phantom.smaps if with_smaps else 1)
+    for i, shot in enumerate(traj):
+        op = get_operator("finufft")(
+            shot[:, :2], shape=shape[:2], n_coils=n_coils, squeeze_dims=False
+        )
+        ref = op.op(np.ascontiguousarray(coil_images[None, ..., i]))[0]
         np.testing.assert_allclose(
             out[i], ref, rtol=1e-3, atol=1e-4 * np.abs(ref).max()
         )

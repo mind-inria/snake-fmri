@@ -20,7 +20,7 @@ def motion_generator(
     t_std
         Translation standard deviation, in mm/s
     r_std
-        Rotation standard deviation, in radians/s.
+        Rotation standard deviation, in degrees/s.
     time_res
         Time resolution, in seconds.
     rng
@@ -170,10 +170,9 @@ def add_motion_to_affine(
     ----------
     affine: np.ndarray
         The base affine matrix in homogeneous coordinates.
-    motion: np.ndarray
-        The N_frames x 6 motion trajectory.
-    frame_idx: int
-        The frame index used to compute the motion at that frame.
+    motion_params: np.ndarray
+        The 6 motion parameters of one frame: translations in mm, then rotations
+        in degrees.
 
     Returns
     -------
@@ -183,7 +182,7 @@ def add_motion_to_affine(
     t = motion_params[:3]
     r = motion_params[3:]
     t_mat = translation(*t)
-    r_mat = rotation(*r)
+    r_mat = rotation(*np.deg2rad(r))
     new_affine = t_mat @ r_mat @ affine
 
     return new_affine

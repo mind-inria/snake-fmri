@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from collections.abc import Generator
 from copy import deepcopy
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.managers import SharedMemoryManager
 from multiprocessing.shared_memory import SharedMemory
 from typing import TYPE_CHECKING, Any, Literal
@@ -30,7 +30,12 @@ from ..parallel import ArrayProps, array_from_shm, array_to_shm, run_parallel
 from ..simulation import SimConfig
 from .contrast import _contrast_gre
 from .utils import PropTissueEnum, TissueFile, resize_tissues
-from ..transform import apply_affine4d, serialize_array, unserialize_array
+from ..transform import (
+    apply_affine,
+    apply_affine4d,
+    serialize_array,
+    unserialize_array,
+)
 
 log = logging.getLogger(__name__)
 
@@ -59,9 +64,11 @@ class Phantom:
     The affine matrix is a 2D array with the shape (4, 4) containing the affine
     transformation matrix.
 
+    The field map is an optional 3D array with the shape (x, y, z) giving the B0
+    off-resonance frequency of each voxel, in Hz.
+
     """
 
-    # TODO Add field map inhomogeneity in the phantom
     name: str
     masks: NDArray[np.float32]
     labels: NDArray[np.string_]
@@ -70,6 +77,7 @@ class Phantom:
     affine: NDArray[np.float32] = field(
         default_factory=lambda: np.eye(4, dtype=np.float32)
     )
+    field_map: NDArray[np.float32] | None = None
 
     def add_tissue(
         self,
@@ -82,13 +90,12 @@ class Phantom:
         masks = np.concatenate((self.masks, mask[None, ...]), axis=0)
         labels = np.concatenate((self.labels, np.array([tissue_name])))
         props = np.concatenate((self.props, props), axis=0)
-        return Phantom(
-            phantom_name or self.name,
-            masks,
-            labels,
-            props,
-            smaps=self.smaps,
-            affine=self.affine,
+        return replace(
+            self,
+            name=phantom_name or self.name,
+            masks=masks,
+            labels=labels,
+            props=props,
         )
 
     @property
@@ -280,6 +287,10 @@ class Phantom:
                 smaps = dataset._read_image("smaps", imnum).data
             except LookupError:
                 smaps = None
+            try:
+                field_map = dataset._read_image("field_map", imnum).data[0]
+            except LookupError:
+                field_map = None
 
         return cls(
             masks=image.data,
@@ -288,6 +299,7 @@ class Phantom:
             name=name,
             affine=affine,
             smaps=smaps,
+            field_map=field_map,
         )
 
     def to_mrd_dataset(self, dataset: mrd.Dataset | GenericPath) -> mrd.Dataset:
@@ -318,43 +330,33 @@ class Phantom:
 
         fov_mm = tuple(np.float32(np.array(self.anat_shape) * res_mm))
 
-        # Add the phantom data
-        dataset.append_image(
-            "phantom",
-            mrd.image.Image(
-                head=mrd.image.ImageHeader(
-                    matrix_size=self.anat_shape,
-                    field_of_view=fov_mm,
-                    position=position,
-                    phase_dir=phase_dir,
-                    slice_dir=slice_dir,
-                    read_dir=read_dir,
-                    channels=self.n_tissues,
-                    acquisition_time_stamp=0,
-                    attribute_string_len=len(meta_sr),
-                ),
-                data=self.masks,
-                attribute_string=meta_sr,
-            ),
-        )
-        # Add the smaps
-        if self.smaps is not None:
+        def append_image(
+            image_name: str, data: NDArray, attribute_string: str = ""
+        ) -> None:
+            """Append an image of shape (channels, x, y, z) on the phantom grid."""
+            head = mrd.image.ImageHeader(
+                matrix_size=self.anat_shape,
+                field_of_view=fov_mm,
+                position=position,
+                phase_dir=phase_dir,
+                slice_dir=slice_dir,
+                read_dir=read_dir,
+                channels=len(data),
+                acquisition_time_stamp=0,
+                attribute_string_len=len(attribute_string),
+            )
             dataset.append_image(
-                "smaps",
+                image_name,
                 mrd.image.Image(
-                    head=mrd.image.ImageHeader(
-                        matrix_size=self.anat_shape,
-                        field_of_view=fov_mm,
-                        position=position,
-                        phase_dir=phase_dir,
-                        slice_dir=slice_dir,
-                        read_dir=read_dir,
-                        channels=len(self.smaps),
-                        acquisition_time_stamp=0,
-                    ),
-                    data=self.smaps,
+                    head=head, data=data, attribute_string=attribute_string
                 ),
             )
+
+        append_image("phantom", self.masks, meta_sr)
+        if self.smaps is not None:
+            append_image("smaps", self.smaps)
+        if self.field_map is not None:
+            append_image("field_map", self.field_map[None].astype(np.float32))
         return dataset
 
     @classmethod
@@ -367,20 +369,32 @@ class Phantom:
         label_prop: ArrayProps,
         smaps_prop: ArrayProps,
         affine_prop: ArrayProps,
+        field_map_prop: ArrayProps | None = None,
     ) -> Generator[Phantom, None, None]:
         """Give access the tissue masks and properties in shared memory."""
         with array_from_shm(
-            mask_prop, label_prop, properties_prop, smaps_prop, affine_prop
+            mask_prop,
+            label_prop,
+            properties_prop,
+            smaps_prop,
+            affine_prop,
+            field_map_prop,
         ) as arrs:
             yield cls(name, *arrs)
 
     def in_shared_memory(
         self, manager: SharedMemoryManager
     ) -> tuple[
-        tuple[str, ArrayProps, ArrayProps, ArrayProps, ArrayProps | None, ArrayProps],
         tuple[
-            SharedMemory, SharedMemory, SharedMemory, SharedMemory | None, SharedMemory
+            str,
+            ArrayProps,
+            ArrayProps,
+            ArrayProps,
+            ArrayProps | None,
+            ArrayProps,
+            ArrayProps | None,
         ],
+        tuple[SharedMemory | None, ...],
     ]:
         """Add a copy of the phantom in shared memory."""
         tissue_mask, _, tisue_mask_smm = array_to_shm(self.masks, manager)
@@ -391,10 +405,21 @@ class Phantom:
             smaps, _, smaps_sm = array_to_shm(self.smaps, manager)
         else:
             smaps, smaps_sm = None, None
+        if self.field_map is not None:
+            field_map, _, field_map_sm = array_to_shm(self.field_map, manager)
+        else:
+            field_map, field_map_sm = None, None
 
         return (
-            (self.name, tissue_mask, tissue_props, labels, smaps, affine),
-            (tisue_mask_smm, tissue_prop_smm, labels_sm, smaps_sm, affine_sm),
+            (self.name, tissue_mask, tissue_props, labels, smaps, affine, field_map),
+            (
+                tisue_mask_smm,
+                tissue_prop_smm,
+                labels_sm,
+                smaps_sm,
+                affine_sm,
+                field_map_sm,
+            ),
         )
 
     def masks2nifti(self) -> Nifti1Image:
@@ -415,18 +440,32 @@ class Phantom:
     def to_nifti(
         self, filename: str | GenericPath = None
     ) -> tuple[GenericPath, GenericPath | None]:
-        """Save the phantom as a pair of niftis file."""
+        """Save the phantom as a pair of niftis file.
+
+        The field map, if any, is saved next to them with a ``_fieldmap`` suffix.
+        """
         mask_nifti = self.masks2nifti()
-        smaps_nifti = None
-        smaps_filename = None
-        if self.smaps is not None:
-            smaps_nifti = self.smaps2nifti()
-            smaps_filename = Path(str(filename).replace(".nii", "_smaps.nii"))
+        smaps_nifti = self.smaps2nifti() if self.smaps is not None else None
         if not filename:
             return filename, smaps_nifti
+        path = Path(filename)
+        if not path.name.endswith((".nii", ".nii.gz")):
+            # as nibabel would, to derive the other file names from this one
+            path = filename = path.with_name(path.name + ".nii")
+        stem, _, compression = path.name.rpartition(".nii")
+
+        def sibling(suffix: str) -> Path:
+            return path.with_name(f"{stem}_{suffix}.nii{compression}")
+
         mask_nifti.to_filename(filename)
-        if self.smaps is not None:
+        smaps_filename = None
+        if smaps_nifti is not None:
+            smaps_filename = sibling("smaps")
             smaps_nifti.to_filename(smaps_filename)
+        if self.field_map is not None:
+            Nifti1Image(self.field_map, affine=self.affine).to_filename(
+                sibling("fieldmap")
+            )
         return filename, smaps_filename
 
     @classmethod
@@ -436,8 +475,12 @@ class Phantom:
         props: NDArray[np.float32] = None,
         labels: NDArray[np.string_] = None,
         smaps: Nifti1Image | GenericPath | None = None,
+        field_map: Nifti1Image | GenericPath | None = None,
     ) -> Phantom:
-        """Create a phantom from nifti files."""
+        """Create a phantom from nifti files.
+
+        The field map (Hz) must be on the same grid as the masks.
+        """
         if not isinstance(mask_nifti, Nifti1Image):
             mask_nifti_name = mask_nifti
             mask_nifti = Nifti1Image.from_filename(mask_nifti)
@@ -456,6 +499,14 @@ class Phantom:
         smaps = None
         if smaps_nifti:
             smaps = np.asarray(smaps_nifti.get_fdata()).astype(np.complex64)
+        if field_map is not None:
+            if not isinstance(field_map, Nifti1Image):
+                field_map = Nifti1Image.from_filename(field_map)
+            if field_map.shape != masks.shape[1:] or not np.allclose(
+                field_map.affine, affine
+            ):
+                raise ValueError("The field map must be on the grid of the masks.")
+            field_map = np.asarray(field_map.get_fdata()).astype(np.float32)
         return cls(
             name=mask_nifti_name,
             masks=masks,
@@ -463,6 +514,7 @@ class Phantom:
             props=props,
             smaps=smaps,
             affine=affine,
+            field_map=field_map,
         )
 
     def contrast(
@@ -557,13 +609,23 @@ class Phantom:
                 use_gpu=use_gpu,
                 **kwargs,
             )
-        return Phantom(
-            self.name,
-            new_masks,
-            self.labels,
-            self.props,
+        new_field_map = None
+        if self.field_map is not None:
+            # linear: a field map has sharp jumps, which splines would overshoot
+            new_field_map = apply_affine(
+                self.field_map,
+                old_affine=self.affine,
+                new_affine=new_affine,
+                new_shape=new_shape,
+                use_gpu=use_gpu,
+                order=1,
+            )
+        return replace(
+            self,
+            masks=new_masks,
             smaps=new_smaps,
             affine=new_affine,
+            field_map=new_field_map,
         )
 
     @property
@@ -590,17 +652,6 @@ class Phantom:
                 + "\n"
             )
         return ret
-
-    def __deepcopy__(self, memo: Any) -> Phantom:
-        """Create a copy of the phantom."""
-        return Phantom(
-            name=self.name,
-            masks=deepcopy(self.masks, memo),
-            labels=deepcopy(self.labels, memo),
-            props=deepcopy(self.props, memo),
-            smaps=deepcopy(self.smaps, memo),
-            affine=deepcopy(self.affine, memo),
-        )
 
     def copy(self) -> Phantom:
         """Return deep copy of the Phantom."""

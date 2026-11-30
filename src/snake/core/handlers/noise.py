@@ -10,13 +10,19 @@ from ..phantom import Phantom, DynamicData
 from ..simulation import SimConfig
 from .base import AbstractHandler
 
+#: Label of the tissue holding the noise: it is not anatomy.
+NOISE_TISSUE = "noise"
 
-def apply_noise(phantom: Phantom, data: NDArray, idx: int, variance: float) -> Phantom:
+
+def apply_noise(
+    phantom: Phantom, data: NDArray, idx: int, variance: float, seed: int
+) -> Phantom:
     """Apply noise to the phantom at time idx."""
-    rng = np.random.default_rng((int(data[0, idx]), idx))  # new seed for every frame
+    # data holds the index of each shot: idx restarts at 0 in every chunk.
+    rng = np.random.default_rng((seed, int(data[0, idx])))
     noise_tissue = rng.standard_normal(size=phantom.masks.shape[1:]) * np.sqrt(variance)
     new_phantom = deepcopy(phantom)
-    tissue_idx = list(phantom.labels).index("noise")
+    tissue_idx = list(phantom.labels).index(NOISE_TISSUE)
     new_phantom.masks[tissue_idx] = phantom.masks[tissue_idx] * noise_tissue
     return new_phantom
 
@@ -32,7 +38,7 @@ class NoiseHandler(AbstractHandler):
         noise_tissue = np.ones_like(phantom.masks[0])
         noise_props = np.array([[100000, 100000, 100000, 1, 0]])
         new_phantom = phantom.add_tissue(
-            "noise", noise_tissue, noise_props, phantom.name + "-noise"
+            NOISE_TISSUE, noise_tissue, noise_props, phantom.name + "-noise"
         )
 
         return new_phantom
@@ -41,6 +47,7 @@ class NoiseHandler(AbstractHandler):
         """Add a dynamic noise tissue."""
         return DynamicData(
             "noise",
-            data=np.ones((1, sim_conf.max_n_shots), dtype=np.int32) * sim_conf.rng_seed,
-            func=partial(apply_noise, variance=self.variance),
+            data=np.arange(sim_conf.max_n_shots, dtype=np.int32)[None],
+            # the seed would not survive the float32 storage of the data
+            func=partial(apply_noise, variance=self.variance, seed=sim_conf.rng_seed),
         )

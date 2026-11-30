@@ -49,12 +49,15 @@ def acquisition(cfg: ConfigSNAKE) -> None:
 
     engine_klass = BaseAcquisitionEngine.__registry__[sampler.__engine__]
     kwargs = {}
+    engine_settings = {}
     if engine_klass.__engine_name__ == "NUFFT":
         kwargs["nufft_backend"] = cfg.engine.nufft_backend
+        engine_settings["orc_rank"] = cfg.engine.orc_rank
     engine = engine_klass(
         model=cfg.engine.model,
         snr=cfg.engine.snr,
         slice_2d=cfg.engine.slice_2d,
+        **engine_settings,
     )  # type: ignore
 
     engine(

@@ -20,16 +20,19 @@ class RandomMotionImageHandler(AbstractHandler):
 
     Parameters
     ----------
-    ts_std_mm
+    ts_std_mms
         Translation standard deviation, in mm/s.
-    rs_std_mm
-        Rotation standard deviation, in radians/s.
+    rs_std_degs
+        Rotation standard deviation, in degrees/s.
 
     motion_file: str
         If provided, the motion file is loaded and resampled to match the number
         of frames in the simulation. The motion is then added to the data.
+        It is a text file with one row per time point and 6 columns: the absolute
+        translations (x, y, z) in mm, then rotations (x, y, z) in degrees.
+        The last position is held if the file is shorter than the simulation.
     motion_file_tr_ms: float
-        Original TR of the motion file, in seconds.
+        Original TR of the motion file, in milliseconds.
 
     Notes
     -----
@@ -38,7 +41,7 @@ class RandomMotionImageHandler(AbstractHandler):
     this order). Then the cumulative motion is computed by summing the motion
     at each frame.
 
-    The handlers is parametrized with speed in mm/s and rad/s, as these values
+    The handlers is parametrized with speed in mm/s and deg/s, as these values
     provides an independent control of the motion amplitude regardless of the
     time resolution for the simulation.
     """
@@ -61,7 +64,12 @@ class RandomMotionImageHandler(AbstractHandler):
         self._motion_data = None
         if self.motion_file is not None:
             # load the motion file
-            self._motion_data = np.loadtxt(self.motion_file)
+            self._motion_data = np.loadtxt(self.motion_file, ndmin=2)
+            if self._motion_data.shape[1] != 6:
+                raise ValueError(
+                    "The motion file must have 6 columns, "
+                    f"got {self._motion_data.shape[1]}."
+                )
 
     def get_dynamic(self, phantom: Phantom, sim_conf: SimConfig) -> DynamicData:
         """Get dynamic information."""
@@ -69,10 +77,11 @@ class RandomMotionImageHandler(AbstractHandler):
 
         if self._motion_data is not None and self.motion_file_tr_ms is not None:
             # resample the motion data to match the simulation framerate.
-            motion = np.interp(
-                np.arange(n_frames) * sim_conf.sim_tr_ms,
-                np.arange(len(self._motion_data)) * self.motion_file_tr_ms,
-                self._motion_data,
+            shot_times = np.arange(n_frames) * sim_conf.sim_tr_ms
+            file_times = np.arange(len(self._motion_data)) * self.motion_file_tr_ms
+            motion = np.stack(
+                [np.interp(shot_times, file_times, col) for col in self._motion_data.T],
+                axis=1,
             )
         elif self.rs_std_degs is not None and self.ts_std_mms is not None:
             motion = motion_generator(

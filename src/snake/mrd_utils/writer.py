@@ -232,8 +232,7 @@ def make_base_mrd(
                     add_dynamic_mrd(dataset, dyn, sim_conf)
 
     with PerfLogger(logger=log, name="coil_cov"):
-        if sim_conf.hardware.n_coils > 1 and coil_cov is not None:
-            add_coil_cov_mrd(dataset, sim_conf, coil_cov)
+        add_coil_cov_mrd(dataset, sim_conf, coil_cov)
 
     dataset._file.flush()
     dataset.close()
